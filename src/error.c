@@ -14,7 +14,7 @@ const char* tcp_server_error_message(c_tcp_server_error_enum_t error_type) {
     }
 }
 
-c_tcp_server_error_t return_error(c_tcp_server_error_enum_t error_type, int error_value) {
+c_tcp_server_error_t tcp_server_error_create(c_tcp_server_error_enum_t error_type, int error_value) {
     return (c_tcp_server_error_t) {
         .error_type = error_type,
         .error_value = error_value

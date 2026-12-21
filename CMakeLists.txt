@@ -26,7 +26,10 @@ if(ENABLE_SANITIZERS)
     target_link_options(project_options INTERFACE -fsanitize=address,undefined)
 endif()
 
-add_library(${PROJECT_NAME}_core STATIC src/server.c)
+add_library(${PROJECT_NAME}_core STATIC
+    src/server.c
+    src/error.c
+)
 target_include_directories(${PROJECT_NAME}_core PUBLIC include)
 target_link_libraries(${PROJECT_NAME}_core PRIVATE project_options)
 
