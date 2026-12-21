@@ -1,7 +1,6 @@
-# C17 project template
+# C17 C-TCPServer
 
-A small Linux executable and a Unity test runner share a static library.
-The example checks whether an integer is even.
+A simple TCP server written entirely in C as a learning project.
 
 ## Setup
 

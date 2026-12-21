@@ -1,0 +1,8 @@
+CompileFlags:
+  Add:
+    - -std=c17
+    - -Iinclude
+    - -I../include
+    - -Wall
+    - -Wextra
+    - -Wpedantic
