@@ -1,9 +1,12 @@
 #ifndef C_TCP_SERVER_ERROR_H_
 #define C_TCP_SERVER_ERROR_H_
 
-// not sure about the NO_ERROR_VALUE being here
+
 typedef enum {
     NO_ERROR_VALUE = 0,
+} c_tcp_server_system_error;
+
+typedef enum {
     TCP_SERVER_OK,
     TCP_SERVER_MALLOC_FAILED,
     TCP_SERVER_SOCKET_FAILED,
