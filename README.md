@@ -30,13 +30,3 @@ network access to fetch Unity v2.6.1 from GitHub into its own `_deps/`.
 | `make clean` | Remove the entire `build/` directory |
 | `make rebuild` | Clean and build Debug |
 | `make help` | List commands |
-
-## Direct CMake builds
-
-```sh
-cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/debug --parallel
-./build/debug/c_template
-ctest --test-dir build/debug --output-on-failure
-```
-# C-TCPServer
