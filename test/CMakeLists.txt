@@ -6,4 +6,12 @@ FetchContent_Declare(unity
 )
 FetchContent_MakeAvailable(unity)
 
-target_link_libraries(test_example PRIVATE ${PROJECT_NAME}_core project_options unity)
+add_executable(test_server test_server.c)
+target_link_libraries(test_server PRIVATE c_tcpserver_core project_options unity)
+add_test(NAME server_socket COMMAND test_server)
+
+add_executable(test_start_server test_start_server.c)
+target_link_libraries(test_start_server PRIVATE c_tcpserver_core project_options unity)
+target_link_options(test_start_server PRIVATE -Wl,--wrap=listen -Wl,--wrap=accept)
+add_test(NAME server_listen COMMAND test_start_server)
+set_tests_properties(server_listen PROPERTIES TIMEOUT 10)

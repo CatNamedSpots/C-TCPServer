@@ -1,9 +1,9 @@
-#include "example.h"
-
-#include <stdio.h>
+#include "server.h"
+#include <stdint.h>
 
 int main(void)
 {
-    puts(is_even(42) ? "42 is even" : "42 is odd");
-    return 0;
+    const char* ip = "128.0.0.1";
+
+    tcp_server_create_response_t server = create_tcp_server(ip, 4456);
 }
