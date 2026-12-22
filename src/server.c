@@ -90,5 +90,13 @@ c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_c
 
 
 void close_server(tcp_server* server) {
+    if (server == NULL) {
+        return;
+    }
 
+    if (server->socket_fd >= 0) {
+        close(server->socket_fd);
+    }
+
+    free(server);
 }
