@@ -9,6 +9,7 @@ const char* tcp_server_error_message(c_tcp_server_error_enum_t error_type) {
         case TCP_SERVER_BIND_FAILED: return "Socket binding failed";
         case TCP_SERVER_LISTEN_FAILED: return "Listening failed";
         case TCP_SERVER_ACCEPT_FAILED: return "Accepting connection failed";
+        case TCP_SERVER_INET_PTON_FAILED: return "inet_pton call failed";
 
         default: return "Unknown error";
     }
@@ -17,6 +18,7 @@ const char* tcp_server_error_message(c_tcp_server_error_enum_t error_type) {
 c_tcp_server_error_t tcp_server_error_create(c_tcp_server_error_enum_t error_type, int error_value) {
     return (c_tcp_server_error_t) {
         .error_type = error_type,
-        .error_value = error_value
+        .error_value = error_value,
+        .message = tcp_server_error_message(error_type)
     };
 }

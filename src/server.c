@@ -91,7 +91,6 @@ c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_c
             return tcp_server_error_create(TCP_SERVER_ACCEPT_FAILED, errno);
         }
 
-
         handle_client(client_data);
     }
 

@@ -20,7 +20,7 @@ typedef enum {
 typedef struct  {
     c_tcp_server_error_enum_t error_type;
     int error_value;
-    char* message;
+    const char* message;
 } c_tcp_server_error_t;
 
 c_tcp_server_error_t tcp_server_error_create(c_tcp_server_error_enum_t error_type, int error_value);
