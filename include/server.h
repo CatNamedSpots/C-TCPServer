@@ -19,6 +19,7 @@ typedef struct {
 } tcp_server_create_response_t;
 
 tcp_server_create_response_t create_tcp_server(uint32_t server_ip, uint16_t port);
+c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_client)(int));
 
 
 #endif

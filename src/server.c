@@ -3,8 +3,8 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <unistd.h>
-
-
+#include <stdio.h>
+#include <stdbool.h>
 
 static tcp_server_create_response_t make_server_response(tcp_server* server, c_tcp_server_error_enum_t error_type, int error_value) {
     return (tcp_server_create_response_t) {
@@ -55,4 +55,40 @@ tcp_server_create_response_t create_tcp_server(uint32_t server_ip, uint16_t port
     server->port = port;
 
     return make_server_response(server, TCP_SERVER_OK, NO_ERROR_VALUE);
+}
+
+// starts listening
+c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_client)(int)) {
+    int status = listen(server->socket_fd, n);
+    if (status < 0) {
+        int saved_errno = errno;
+        return tcp_server_error_create(TCP_SERVER_LISTEN_FAILED, errno);
+    }
+
+    bool listenLoop = true;
+
+    socklen_t addrlen = sizeof(struct sockaddr_in);
+
+    while (listenLoop) {
+        struct sockaddr_in client_address;
+        int client_fd = accept(server->socket_fd, (struct sockaddr*) &client_address, &addrlen);
+        if (client_fd < 0) {
+            int saved_errno = errno;
+            if (errno == EINTR) {
+                continue;
+            }
+
+            return tcp_server_error_create(TCP_SERVER_ACCEPT_FAILED, errno);
+        }
+
+        handle_client(client_fd);
+    }
+
+    return tcp_server_error_create(TCP_SERVER_OK, NO_ERROR_VALUE);
+}
+
+
+
+void close_server(tcp_server* server) {
+
 }
