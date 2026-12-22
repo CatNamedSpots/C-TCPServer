@@ -124,7 +124,7 @@ static void binds_requested_port_after_release(void)
 static void expect_invalid_address(const char *ip)
 {
     response = create_tcp_server(ip, 0);
-    TEST_ASSERT_NOT_EQUAL(TCP_SERVER_OK, response.error.error_type);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_INET_PTON_FAILED, response.error.error_type);
     TEST_ASSERT_NULL(response.server);
 }
 

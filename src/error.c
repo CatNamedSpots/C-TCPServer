@@ -12,6 +12,7 @@ const char* tcp_server_error_message(c_tcp_server_error_enum_t error_type) {
         case TCP_SERVER_INET_PTON_FAILED: return "inet_pton call failed";
         case TCP_SERVER_NO_SPACE: return "Not enough space";
         case TCP_SERVER_NOT_FOUND: return "Not fount";
+        case TCP_SERVER_FDT_CREATE_FAILED: return "FDT table creation failed";
         default: return "Unknown error";
     }
 }

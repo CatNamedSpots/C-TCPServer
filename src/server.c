@@ -27,10 +27,9 @@ tcp_server_create_response_t create_tcp_server(const char* server_ip, uint16_t p
     int opt = 1;
     struct in_addr address;
 
-    server->fdt = fdt_table_create(100);
 
     status = inet_pton(AF_INET, server_ip, &address);
-    if (status < 0) {
+    if (status != 1) {
         free(server);
         return make_server_response(NULL, TCP_SERVER_INET_PTON_FAILED, status);
     }
@@ -65,6 +64,19 @@ tcp_server_create_response_t create_tcp_server(const char* server_ip, uint16_t p
 
     server->socket_fd = server_fd;
     server->port = port;
+    server->fdt = fdt_table_create(100);
+
+    if (server->fdt == NULL) {
+        close(server_fd);
+        free(server);
+        return make_server_response(NULL, TCP_SERVER_FDT_CREATE_FAILED, NO_ERROR_VALUE);
+    }
+
+    fdt_register_fd(server->fdt, (struct pollfd) {
+        .fd = server_fd,
+        .events = 0,
+        .revents = 0
+    });
 
     return make_server_response(server, TCP_SERVER_OK, NO_ERROR_VALUE);
 }
