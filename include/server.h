@@ -4,6 +4,7 @@
 #include "error.h"
 #include <stdint.h>
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 
@@ -11,6 +12,7 @@ typedef struct {
     int socket_fd;
     uint16_t port;
     struct sockaddr_in address;
+    uint64_t max_clients;
 } tcp_server;
 
 typedef struct {

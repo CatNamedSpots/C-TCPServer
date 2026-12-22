@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdbool.h>
 #include <arpa/inet.h>
+#include <poll.h>
 
 static tcp_server_create_response_t make_server_response(tcp_server* server, c_tcp_server_error_enum_t error_type, int error_value) {
     return (tcp_server_create_response_t) {
@@ -25,6 +26,8 @@ tcp_server_create_response_t create_tcp_server(const char* server_ip, uint16_t p
     int status;
     int opt = 1;
     struct in_addr address;
+
+    server->max_clients = 20;
 
     status = inet_pton(AF_INET, server_ip, &address);
     if (status < 0) {
@@ -96,8 +99,6 @@ c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_c
 
     return tcp_server_error_create(TCP_SERVER_OK, NO_ERROR_VALUE);
 }
-
-
 
 void close_server(tcp_server* server) {
     if (server == NULL) {
