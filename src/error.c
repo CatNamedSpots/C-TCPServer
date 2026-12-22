@@ -10,7 +10,8 @@ const char* tcp_server_error_message(c_tcp_server_error_enum_t error_type) {
         case TCP_SERVER_LISTEN_FAILED: return "Listening failed";
         case TCP_SERVER_ACCEPT_FAILED: return "Accepting connection failed";
         case TCP_SERVER_INET_PTON_FAILED: return "inet_pton call failed";
-
+        case TCP_SERVER_NO_SPACE: return "Not enough space";
+        case TCP_SERVER_NOT_FOUND: return "Not fount";
         default: return "Unknown error";
     }
 }
@@ -20,5 +21,13 @@ c_tcp_server_error_t tcp_server_error_create(c_tcp_server_error_enum_t error_typ
         .error_type = error_type,
         .error_value = error_value,
         .message = tcp_server_error_message(error_type)
+    };
+}
+
+c_tcp_server_error_t tcp_server_error_create_with_message(c_tcp_server_error_enum_t error_type, int error_value, const char* message) {
+    return (c_tcp_server_error_t) {
+        .error_type = error_type,
+        .error_value = error_value,
+        .message = message
     };
 }

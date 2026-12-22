@@ -29,6 +29,8 @@ endif()
 add_library(${PROJECT_NAME}_core STATIC
     src/server.c
     src/error.c
+    src/polling.c
+    include/polling.h
 )
 target_include_directories(${PROJECT_NAME}_core PUBLIC include)
 target_link_libraries(${PROJECT_NAME}_core PRIVATE project_options)
