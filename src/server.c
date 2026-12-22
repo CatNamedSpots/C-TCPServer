@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <arpa/inet.h>
 
 static tcp_server_create_response_t make_server_response(tcp_server* server, c_tcp_server_error_enum_t error_type, int error_value) {
     return (tcp_server_create_response_t) {
@@ -14,19 +15,27 @@ static tcp_server_create_response_t make_server_response(tcp_server* server, c_t
 }
 
 // create socket, return server object
-tcp_server_create_response_t create_tcp_server(uint32_t server_ip, uint16_t port) {
+tcp_server_create_response_t create_tcp_server(const char* server_ip, uint16_t port) {
     tcp_server* server = (tcp_server*) malloc(sizeof(tcp_server));
 
     if (server == NULL) {
         return make_server_response(NULL, TCP_SERVER_MALLOC_FAILED, NO_ERROR_VALUE);
     }
 
-    server->address.sin_addr.s_addr = htonl(server_ip);
+    int status;
+    int opt = 1;
+    struct in_addr address;
+
+    status = inet_pton(AF_INET, server_ip, &address);
+    if (status < 0) {
+        free(server);
+        return make_server_response(NULL, TCP_SERVER_INET_PTON_FAILED, status);
+    }
+
+    server->address.sin_addr.s_addr = address.s_addr;
     server->address.sin_port = htons(port);
     server->address.sin_family = AF_INET;
 
-    int opt = 1;
-    int status;
 
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd <= -1) {
@@ -58,7 +67,7 @@ tcp_server_create_response_t create_tcp_server(uint32_t server_ip, uint16_t port
 }
 
 // starts listening
-c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_client)(int)) {
+c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_client)(tcp_server_client)) {
     int status = listen(server->socket_fd, n);
     if (status < 0) {
         int saved_errno = errno;
@@ -70,9 +79,10 @@ c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_c
     socklen_t addrlen = sizeof(struct sockaddr_in);
 
     while (listenLoop) {
-        struct sockaddr_in client_address;
-        int client_fd = accept(server->socket_fd, (struct sockaddr*) &client_address, &addrlen);
-        if (client_fd < 0) {
+        tcp_server_client client_data;
+
+        client_data.socket_fd = accept(server->socket_fd, (struct sockaddr*) &client_data.address, &addrlen);
+        if (client_data.socket_fd < 0) {
             int saved_errno = errno;
             if (errno == EINTR) {
                 continue;
@@ -81,7 +91,8 @@ c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_c
             return tcp_server_error_create(TCP_SERVER_ACCEPT_FAILED, errno);
         }
 
-        handle_client(client_fd);
+
+        handle_client(client_data);
     }
 
     return tcp_server_error_create(TCP_SERVER_OK, NO_ERROR_VALUE);

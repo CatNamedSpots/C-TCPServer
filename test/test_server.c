@@ -3,6 +3,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -21,19 +22,17 @@ void tearDown(void)
 {
     if (other_fd >= 0)
         close(other_fd);
-    if (fd >= 0)
-        close(fd);
-    free(response.server);
+    if (response.server)
+        close_server(response.server);
 }
 
-static void create_successfully(uint32_t ip, uint16_t port)
+static void create_successfully(const char *ip, uint16_t port)
 {
     response = create_tcp_server(ip, port);
-    if (response.server && response.error.error_type == TCP_SERVER_OK)
-        fd = response.server->socket_fd;
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_OK, response.error.error_type);
     TEST_ASSERT_EQUAL_INT(NO_ERROR_VALUE, response.error.error_value);
     TEST_ASSERT_NOT_NULL(response.server);
+    fd = response.server->socket_fd;
     TEST_ASSERT_TRUE(fd >= 0);
 }
 
@@ -60,26 +59,26 @@ static int socket_option(int option)
 
 static void creates_stream_socket(void)
 {
-    create_successfully(INADDR_LOOPBACK, 0);
+    create_successfully("127.0.0.1", 0);
     TEST_ASSERT_EQUAL_INT(SOCK_STREAM, socket_option(SO_TYPE));
 }
 
 static void enables_address_reuse(void)
 {
-    create_successfully(INADDR_LOOPBACK, 0);
+    create_successfully("127.0.0.1", 0);
     TEST_ASSERT_NOT_EQUAL(0, socket_option(SO_REUSEADDR));
 }
 
 static void binds_only_loopback_on_an_assigned_port(void)
 {
-    create_successfully(INADDR_LOOPBACK, 0);
+    create_successfully("127.0.0.1", 0);
     struct sockaddr_in address = bound_address(fd);
     TEST_ASSERT_EQUAL_UINT32(htonl(INADDR_LOOPBACK), address.sin_addr.s_addr);
 }
 
 static void honors_explicit_wildcard_address(void)
 {
-    create_successfully(INADDR_ANY, 0);
+    create_successfully("0.0.0.0", 0);
     struct sockaddr_in address = bound_address(fd);
     TEST_ASSERT_EQUAL_UINT32(htonl(INADDR_ANY), address.sin_addr.s_addr);
 }
@@ -102,11 +101,10 @@ static uint16_t reserve_port(void)
 static void reports_occupied_port(void)
 {
     uint16_t port = reserve_port();
-    response = create_tcp_server(INADDR_LOOPBACK, port);
-    if (response.server && response.error.error_type == TCP_SERVER_OK)
-        fd = response.server->socket_fd;
+    response = create_tcp_server("127.0.0.1", port);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_BIND_FAILED, response.error.error_type);
     TEST_ASSERT_EQUAL_INT(EADDRINUSE, response.error.error_value);
+    TEST_ASSERT_NULL(response.server);
 }
 
 static void binds_requested_port_after_release(void)
@@ -116,11 +114,55 @@ static void binds_requested_port_after_release(void)
     other_fd = -1;
     TEST_ASSERT_EQUAL_INT(0, status);
 
-    create_successfully(INADDR_LOOPBACK, port);
+    create_successfully("127.0.0.1", port);
     struct sockaddr_in actual = bound_address(fd);
     TEST_ASSERT_EQUAL_UINT16(port, ntohs(actual.sin_port));
     TEST_ASSERT_EQUAL_UINT16(port, response.server->port);
     TEST_ASSERT_EQUAL_UINT16(actual.sin_port, response.server->address.sin_port);
+}
+
+static void expect_invalid_address(const char *ip)
+{
+    response = create_tcp_server(ip, 0);
+    TEST_ASSERT_NOT_EQUAL(TCP_SERVER_OK, response.error.error_type);
+    TEST_ASSERT_NULL(response.server);
+}
+
+static void rejects_empty_address(void)
+{
+    expect_invalid_address("");
+}
+
+static void rejects_invalid_octet(void)
+{
+    expect_invalid_address("127.0.0.256");
+}
+
+static void rejects_ipv6_address(void)
+{
+    expect_invalid_address("::1");
+}
+
+static void closes_owned_socket(void)
+{
+    // Independent fixture so address parsing failures cannot mask cleanup bugs.
+    response.server = calloc(1, sizeof(*response.server));
+    TEST_ASSERT_NOT_NULL(response.server);
+    fd = response.server->socket_fd = socket(AF_INET, SOCK_STREAM, 0);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close_server(response.server);
+    response.server = NULL;
+    int status = fcntl(fd, F_GETFD);
+    int saved_errno = errno;
+    if (status >= 0)
+        close(fd);
+    TEST_ASSERT_EQUAL_INT(-1, status);
+    TEST_ASSERT_EQUAL_INT(EBADF, saved_errno);
+}
+
+static void tolerates_null_server(void)
+{
+    close_server(NULL);
 }
 
 int main(void)
@@ -132,5 +174,10 @@ int main(void)
     RUN_TEST(honors_explicit_wildcard_address);
     RUN_TEST(reports_occupied_port);
     RUN_TEST(binds_requested_port_after_release);
+    RUN_TEST(rejects_empty_address);
+    RUN_TEST(rejects_invalid_octet);
+    RUN_TEST(rejects_ipv6_address);
+    RUN_TEST(closes_owned_socket);
+    RUN_TEST(tolerates_null_server);
     return UNITY_END();
 }

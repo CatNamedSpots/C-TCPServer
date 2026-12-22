@@ -101,11 +101,20 @@ int __wrap_accept(int fd, struct sockaddr *peer, socklen_t *length)
     return accepted;
 }
 
-static void handle_client(int fd)
+static void handle_client(tcp_server_client client)
 {
+    int fd = client.socket_fd;
     TEST_ASSERT_TRUE_MESSAGE(fd >= 0, "accept failed but the handler received a negative fd");
     TEST_ASSERT_EQUAL_INT(accepted, fd);
     TEST_ASSERT_TRUE(callbacks < client_count);
+    // Check the peer against the connecting socket, including its unique port.
+    struct sockaddr_in peer = {0};
+    socklen_t length = sizeof(peer);
+    TEST_ASSERT_EQUAL_INT(0, getsockname(clients[callbacks], (struct sockaddr *)&peer, &length));
+    TEST_ASSERT_EQUAL_INT(AF_INET, client.address.sin_family);
+    TEST_ASSERT_EQUAL_UINT32(peer.sin_addr.s_addr, client.address.sin_addr.s_addr);
+    TEST_ASSERT_EQUAL_UINT16(peer.sin_port, client.address.sin_port);
+
     unsigned char token = 0;
     TEST_ASSERT_EQUAL_INT(1, recv(fd, &token, 1, 0));
     TEST_ASSERT_EQUAL_INT(callbacks + 1, token);

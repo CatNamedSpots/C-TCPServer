@@ -14,12 +14,17 @@ typedef struct {
 } tcp_server;
 
 typedef struct {
+    int socket_fd;
+    struct sockaddr_in address;
+} tcp_server_client;
+
+typedef struct {
     tcp_server* server;
     c_tcp_server_error_t error;
 } tcp_server_create_response_t;
 
-tcp_server_create_response_t create_tcp_server(uint32_t server_ip, uint16_t port);
-c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_client)(int));
-
+tcp_server_create_response_t create_tcp_server(const char* server_ip, uint16_t port);
+c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_client)(tcp_server_client));
+void close_server(tcp_server* server);
 
 #endif

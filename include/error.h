@@ -14,6 +14,7 @@ typedef enum {
     TCP_SERVER_BIND_FAILED,
     TCP_SERVER_LISTEN_FAILED,
     TCP_SERVER_ACCEPT_FAILED,
+    TCP_SERVER_INET_PTON_FAILED
 } c_tcp_server_error_enum_t;
 
 typedef struct  {
