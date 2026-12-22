@@ -10,9 +10,9 @@ typedef struct {
     struct pollfd* table;
 } fds_table;
 
-fds_table* create_table(size_t max_connections);
-c_tcp_server_error_t register_fd_to_fdt(fds_table* table, struct pollfd poll_fd);
-c_tcp_server_error_t delete_fd_in_fdt(fds_table* table, int fd);
-void destroy_table(fds_table* table);
+fds_table* fdt_table_create(size_t max_connections);
+c_tcp_server_error_t fdt_register_fd(fds_table* table, struct pollfd poll_fd);
+c_tcp_server_error_t fdt_delete_fd(fds_table* table, int fd);
+void fdt_destroy(fds_table* table);
 
 #endif

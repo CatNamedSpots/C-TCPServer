@@ -1,12 +1,12 @@
-#include "server.h"
-#include "error.h"
 #include <stdlib.h>
 #include <errno.h>
 #include <unistd.h>
-#include <stdio.h>
 #include <stdbool.h>
 #include <arpa/inet.h>
-#include <poll.h>
+
+#include "server.h"
+#include "error.h"
+#include "polling.h"
 
 static tcp_server_create_response_t make_server_response(tcp_server* server, c_tcp_server_error_enum_t error_type, int error_value) {
     return (tcp_server_create_response_t) {
@@ -27,7 +27,7 @@ tcp_server_create_response_t create_tcp_server(const char* server_ip, uint16_t p
     int opt = 1;
     struct in_addr address;
 
-    server->max_clients = 20;
+    // server->fdt =
 
     status = inet_pton(AF_INET, server_ip, &address);
     if (status < 0) {
@@ -68,6 +68,8 @@ tcp_server_create_response_t create_tcp_server(const char* server_ip, uint16_t p
 
     return make_server_response(server, TCP_SERVER_OK, NO_ERROR_VALUE);
 }
+
+
 
 // starts listening
 c_tcp_server_error_t start_tcp_server(tcp_server* server, int n, void (*handle_client)(tcp_server_client)) {

@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <sys/poll.h>
 
-fds_table* create_table(size_t max_connections) {
+fds_table* fdt_table_create(size_t max_connections) {
     size_t size = max_connections + 1;
     size_t pollfd_size = sizeof(struct pollfd);
 
@@ -42,9 +42,9 @@ fds_table* create_table(size_t max_connections) {
     return data;
 }
 
-c_tcp_server_error_t register_fd_to_fdt(fds_table* table, struct pollfd poll_fd) {
+c_tcp_server_error_t fdt_register_fd(fds_table* table, struct pollfd poll_fd) {
     if (poll_fd.fd < 0) {
-        return tcp_server_error_create_with_message(TCP_SERVER_INVALID_FD, poll_fd.fd, "Invalid fd received in register_fd_to_fdt ");
+        return tcp_server_error_create_with_message(TCP_SERVER_INVALID_FD, poll_fd.fd, "Invalid fd received in fdt_register_fd ");
     }
 
     for (size_t i = 0; i < table->size; i++) {
@@ -57,9 +57,9 @@ c_tcp_server_error_t register_fd_to_fdt(fds_table* table, struct pollfd poll_fd)
     return tcp_server_error_create_with_message(TCP_SERVER_NO_SPACE, NO_ERROR_VALUE, "No space in fdt when registering fd");
 }
 
-c_tcp_server_error_t delete_fd_in_fdt(fds_table* table, int fd) {
+c_tcp_server_error_t fdt_delete_fd(fds_table* table, int fd) {
     if (fd == -1) {
-        return tcp_server_error_create_with_message(TCP_SERVER_INVALID_FD, fd, "Invalid fd received in delete_fd_in_fdt ");
+        return tcp_server_error_create_with_message(TCP_SERVER_INVALID_FD, fd, "Invalid fd received in fdt_delete_fd ");
     }
 
     for (size_t i = 0; i < table->size; i++) {
@@ -72,7 +72,7 @@ c_tcp_server_error_t delete_fd_in_fdt(fds_table* table, int fd) {
     return tcp_server_error_create(TCP_SERVER_NOT_FOUND, fd);
 }
 
-void destroy_table(fds_table* table) {
+void fdt_destroy(fds_table* table) {
     free(table->table);
     free(table);
 }

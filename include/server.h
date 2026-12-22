@@ -2,6 +2,7 @@
 #define C_TCP_SERVER_H_
 
 #include "error.h"
+#include "polling.h"
 #include <stdint.h>
 
 #include <poll.h>
@@ -12,7 +13,7 @@ typedef struct {
     int socket_fd;
     uint16_t port;
     struct sockaddr_in address;
-    uint64_t max_clients;
+    fds_table fdt;
 } tcp_server;
 
 typedef struct {

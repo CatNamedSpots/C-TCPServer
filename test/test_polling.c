@@ -58,7 +58,7 @@ void tearDown(void)
 {
     tracking = 0;
     if (table)
-        destroy_table(table);
+        fdt_destroy(table);
     for (int i = 0; i < 2; ++i)
         if (channel[i] >= 0)
             close(channel[i]);
@@ -66,7 +66,7 @@ void tearDown(void)
 
 static void create(size_t clients)
 {
-    table = create_table(clients);
+    table = fdt_table_create(clients);
     TEST_ASSERT_NOT_NULL(table);
     TEST_ASSERT_NOT_NULL(table->table);
     TEST_ASSERT_TRUE(table->size == clients + 1);
@@ -87,14 +87,14 @@ static void check_slot(size_t index, struct pollfd expected)
 
 static void add(struct pollfd item)
 {
-    c_tcp_server_error_t result = register_fd_to_fdt(table, item);
+    c_tcp_server_error_t result = fdt_register_fd(table, item);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_OK, result.error_type);
     TEST_ASSERT_EQUAL_INT(NO_ERROR_VALUE, result.error_value);
 }
 
 static void removes(int fd)
 {
-    c_tcp_server_error_t result = delete_fd_in_fdt(table, fd);
+    c_tcp_server_error_t result = fdt_delete_fd(table, fd);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_OK, result.error_type);
 }
 
@@ -120,7 +120,7 @@ static void full_table_preserves_every_entry(void)
     add(entry(0));
     add(entry(17));
     add(entry(INT_MAX));
-    c_tcp_server_error_t result = register_fd_to_fdt(table, entry(42));
+    c_tcp_server_error_t result = fdt_register_fd(table, entry(42));
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_NO_SPACE, result.error_type);
     check_slot(0, entry(0));
     check_slot(1, entry(17));
@@ -148,7 +148,7 @@ static void repeated_delete_reports_missing_fd_without_mutation(void)
     add(entry(8));
     add(entry(9));
     removes(9);
-    c_tcp_server_error_t result = delete_fd_in_fdt(table, 9);
+    c_tcp_server_error_t result = fdt_delete_fd(table, 9);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_NOT_FOUND, result.error_type);
     TEST_ASSERT_EQUAL_INT(9, result.error_value);
     check_slot(0, entry(8));
@@ -158,7 +158,7 @@ static void repeated_delete_reports_missing_fd_without_mutation(void)
 static void cannot_register_empty_slot_marker(void)
 {
     create(1);
-    c_tcp_server_error_t result = register_fd_to_fdt(table, entry(-1));
+    c_tcp_server_error_t result = fdt_register_fd(table, entry(-1));
     TEST_ASSERT_NOT_EQUAL(TCP_SERVER_OK, result.error_type);
     check_slot(0, (struct pollfd){.fd = -1});
 }
@@ -166,7 +166,7 @@ static void cannot_register_empty_slot_marker(void)
 static void cannot_delete_empty_slot_marker(void)
 {
     create(1);
-    c_tcp_server_error_t result = delete_fd_in_fdt(table, -1);
+    c_tcp_server_error_t result = fdt_delete_fd(table, -1);
     TEST_ASSERT_NOT_EQUAL(TCP_SERVER_OK, result.error_type);
 }
 
@@ -189,7 +189,7 @@ static void check_allocation_failure(unsigned attempt)
 {
     fail_at = attempt;
     tracking = 1;
-    table = create_table(16);
+    table = fdt_table_create(16);
     tracking = 0;
     TEST_ASSERT_NULL(table);
     TEST_ASSERT_EQUAL_UINT(attempt, calls);
@@ -202,7 +202,7 @@ static void releases_header_on_array_failure(void) { check_allocation_failure(2)
 static void check_overflow(size_t clients)
 {
     guard_overflow = tracking = 1;
-    table = create_table(clients);
+    table = fdt_table_create(clients);
     tracking = 0;
     TEST_ASSERT_NULL(table);
     TEST_ASSERT_EQUAL_UINT(0, outstanding);
@@ -221,7 +221,7 @@ static void repeated_fill_drain_and_destroy_releases_memory(void)
             add(entry(fd));
         for (int fd = 31; fd >= 0; --fd)
             removes(fd);
-        destroy_table(table);
+        fdt_destroy(table);
         table = NULL;
         tracking = 0;
         TEST_ASSERT_EQUAL_UINT(0, outstanding);
