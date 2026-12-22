@@ -13,7 +13,7 @@ typedef struct {
     int socket_fd;
     uint16_t port;
     struct sockaddr_in address;
-    fds_table fdt;
+    fds_table* fdt;
 } tcp_server;
 
 typedef struct {

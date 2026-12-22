@@ -27,7 +27,7 @@ tcp_server_create_response_t create_tcp_server(const char* server_ip, uint16_t p
     int opt = 1;
     struct in_addr address;
 
-    // server->fdt =
+    server->fdt = fdt_table_create(100);
 
     status = inet_pton(AF_INET, server_ip, &address);
     if (status < 0) {
