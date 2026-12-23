@@ -64,7 +64,7 @@ tcp_server_create_response_t tcp_server_create(uint32_t server_ip, uint16_t port
         goto fail;
     }
 
-    server->clients_array = tcp_server_client_array_create(100);
+    server->clients_array = tcp_server_client_array_create(server->fdtable->size);
     if (server->clients_array == NULL) {
         result.error = tcp_server_error_create(TCP_SERVER_ERROR_CLIENT_ARRAY_FAILED, NO_ERROR_VALUE);
         goto fail;
@@ -107,6 +107,8 @@ void tcp_server_destroy(tcp_server_t* server) {
         fdt_destroy(server->fdtable);
     }
 
+    tcp_server_client_array_destroy(server->clients_array);
+
     free(server);
 }
 
@@ -125,12 +127,12 @@ void disconnect_client(tcp_server_t* server, int index) {
 }
 
 void handle_write(tcp_server_t* server, int index) {
-    struct pollfd item = server->fdtable->fdtable[index];
+    struct pollfd* item = &server->fdtable->fdtable[index];
     tcp_server_client_t* client = &server->clients_array->array[index];
 
     size_t remaining = client->length - client->write_offset;
 
-    ssize_t bytes = send(item.fd, client->buffer + client->write_offset, remaining, MSG_NOSIGNAL);
+    ssize_t bytes = send(item->fd, client->buffer + client->write_offset, remaining, MSG_NOSIGNAL);
 
     if (bytes == -1) {
         if (errno == EINTR || would_block(errno))
@@ -146,13 +148,13 @@ void handle_write(tcp_server_t* server, int index) {
         return;
     }
 
-    client->write_offset = (size_t) bytes;
+    client->write_offset += (size_t) bytes;
 
     if (client->write_offset == client->length) {
         client->length = 0;
         client->write_offset = 0;
 
-        item.events = POLLIN;
+        item->events = POLLIN;
     }
 
 }
@@ -197,6 +199,7 @@ void handle_client(tcp_server_t* server, int index) {
 
     if (events & POLLNVAL) {
         fdt_delete_fd(server->fdtable, item.fd);
+        *client = (tcp_server_client_t) {0};
         // Remove invalid entry without closing an invalid fd.
         // Reset associated client state.
         return;
@@ -242,9 +245,20 @@ tcp_server_accept_client_response_t handle_accept_client(tcp_server_t* server) {
 
 
     if (registration.error_type != TCP_SERVER_ERROR_OK) {
+        close(client_fd);
         response.error = registration;
         return response;
     }
+
+    // TODO: make fdt_register_fd return the index so this loop
+    // becomes unnecessary
+    for (size_t i = 0; i < server->fdtable->size; ++i) {
+        if (server->fdtable->fdtable[i].fd == client_fd) {
+            server->clients_array->array[i] = client_data;
+            break;
+        }
+    }
+
 
     response.client = client_data;
     response.error = tcp_server_error_create(TCP_SERVER_ERROR_OK, NO_ERROR_VALUE);
