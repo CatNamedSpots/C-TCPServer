@@ -3,11 +3,12 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
 
-static fds_table *table;
+static fd_table_t *table;
 static int channel[2];
 static unsigned calls, fail_at, outstanding;
 static int tracking, guard_overflow, wrapped_size;
@@ -24,7 +25,7 @@ void *__wrap_malloc(size_t size)
     ++calls;
     // For impossible capacities only the fixed-size header is safe to allocate.
     // Refuse the wrapped array request before the initialization loop runs.
-    if (guard_overflow && (calls > 1 || size != sizeof(fds_table))) {
+    if (guard_overflow && (calls > 1 || size != sizeof(fd_table_t))) {
         wrapped_size = 1;
         errno = ENOMEM;
         return NULL;
@@ -68,7 +69,7 @@ static void create(size_t clients)
 {
     table = fdt_table_create(clients);
     TEST_ASSERT_NOT_NULL(table);
-    TEST_ASSERT_NOT_NULL(table->table);
+    TEST_ASSERT_NOT_NULL(table->fdtable);
     TEST_ASSERT_TRUE(table->size == clients + 1);
 }
 
@@ -79,7 +80,7 @@ static struct pollfd entry(int fd)
 
 static void check_slot(size_t index, struct pollfd expected)
 {
-    struct pollfd actual = table->table[index];
+    struct pollfd actual = table->fdtable[index];
     TEST_ASSERT_EQUAL_INT(expected.fd, actual.fd);
     TEST_ASSERT_EQUAL_INT(expected.events, actual.events);
     TEST_ASSERT_EQUAL_INT(expected.revents, actual.revents);
@@ -87,15 +88,15 @@ static void check_slot(size_t index, struct pollfd expected)
 
 static void add(struct pollfd item)
 {
-    c_tcp_server_error_t result = fdt_register_fd(table, item);
-    TEST_ASSERT_EQUAL_INT(TCP_SERVER_OK, result.error_type);
+    tcp_server_error_t result = fdt_register_fd(table, item);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_OK, result.error_type);
     TEST_ASSERT_EQUAL_INT(NO_ERROR_VALUE, result.error_value);
 }
 
 static void removes(int fd)
 {
-    c_tcp_server_error_t result = fdt_delete_fd(table, fd);
-    TEST_ASSERT_EQUAL_INT(TCP_SERVER_OK, result.error_type);
+    tcp_server_error_t result = fdt_delete_fd(table, fd);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_OK, result.error_type);
 }
 
 static void initializes_all_slots_including_listener(void)
@@ -111,7 +112,7 @@ static void zero_clients_still_allows_listener_on_fd_zero(void)
     add(entry(0));
     check_slot(0, entry(0));
     removes(0);
-    TEST_ASSERT_EQUAL_INT(-1, table->table[0].fd);
+    TEST_ASSERT_EQUAL_INT(-1, table->fdtable[0].fd);
 }
 
 static void full_table_preserves_every_entry(void)
@@ -120,8 +121,8 @@ static void full_table_preserves_every_entry(void)
     add(entry(0));
     add(entry(17));
     add(entry(INT_MAX));
-    c_tcp_server_error_t result = fdt_register_fd(table, entry(42));
-    TEST_ASSERT_EQUAL_INT(TCP_SERVER_NO_SPACE, result.error_type);
+    tcp_server_error_t result = fdt_register_fd(table, entry(42));
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_NO_SPACE, result.error_type);
     check_slot(0, entry(0));
     check_slot(1, entry(17));
     check_slot(2, entry(INT_MAX));
@@ -133,7 +134,7 @@ static void reuses_hole_without_stale_readiness(void)
     add(entry(4));
     add(entry(5));
     add(entry(6));
-    table->table[1].revents = POLLHUP;
+    table->fdtable[1].revents = POLLHUP;
     removes(5);
     struct pollfd replacement = {.fd = 9, .events = POLLOUT};
     add(replacement);
@@ -148,26 +149,45 @@ static void repeated_delete_reports_missing_fd_without_mutation(void)
     add(entry(8));
     add(entry(9));
     removes(9);
-    c_tcp_server_error_t result = fdt_delete_fd(table, 9);
-    TEST_ASSERT_EQUAL_INT(TCP_SERVER_NOT_FOUND, result.error_type);
+    tcp_server_error_t result = fdt_delete_fd(table, 9);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_NOT_FOUND, result.error_type);
     TEST_ASSERT_EQUAL_INT(9, result.error_value);
     check_slot(0, entry(8));
-    TEST_ASSERT_EQUAL_INT(-1, table->table[1].fd);
+    TEST_ASSERT_EQUAL_INT(-1, table->fdtable[1].fd);
 }
 
 static void cannot_register_empty_slot_marker(void)
 {
     create(1);
-    c_tcp_server_error_t result = fdt_register_fd(table, entry(-1));
-    TEST_ASSERT_NOT_EQUAL(TCP_SERVER_OK, result.error_type);
+    tcp_server_error_t result = fdt_register_fd(table, entry(-1));
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_INVALID_FD, result.error_type);
+    TEST_ASSERT_EQUAL_INT(-1, result.error_value);
     check_slot(0, (struct pollfd){.fd = -1});
 }
 
 static void cannot_delete_empty_slot_marker(void)
 {
     create(1);
-    c_tcp_server_error_t result = fdt_delete_fd(table, -1);
-    TEST_ASSERT_NOT_EQUAL(TCP_SERVER_OK, result.error_type);
+    tcp_server_error_t result = fdt_delete_fd(table, -1);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_INVALID_FD, result.error_type);
+    TEST_ASSERT_EQUAL_INT(-1, result.error_value);
+}
+
+static void close_all_skips_removed_descriptors(void)
+{
+    create(2);
+    TEST_ASSERT_EQUAL_INT(0, pipe(channel));
+    add(entry(channel[0]));
+    add(entry(channel[1]));
+    removes(channel[0]);
+    fdt_close_all_fds(table);
+    int status = fcntl(channel[1], F_GETFD);
+    int error = errno;
+    if (status < 0 && error == EBADF)
+        channel[1] = -1;
+    TEST_ASSERT_EQUAL_INT(-1, status);
+    TEST_ASSERT_EQUAL_INT(EBADF, error);
+    TEST_ASSERT_TRUE(fcntl(channel[0], F_GETFD) >= 0);
 }
 
 static void real_poll_ignores_removed_descriptor(void)
@@ -175,14 +195,14 @@ static void real_poll_ignores_removed_descriptor(void)
     create(2);
     TEST_ASSERT_EQUAL_INT(0, pipe(channel));
     add(entry(channel[0]));
-    TEST_ASSERT_EQUAL_INT(0, poll(table->table, table->size, 0));
+    TEST_ASSERT_EQUAL_INT(0, poll(table->fdtable, table->size, 0));
     TEST_ASSERT_EQUAL_INT(1, write(channel[1], "x", 1));
-    TEST_ASSERT_EQUAL_INT(1, poll(table->table, table->size, 0));
-    TEST_ASSERT_BITS_HIGH(POLLIN, table->table[0].revents);
+    TEST_ASSERT_EQUAL_INT(1, poll(table->fdtable, table->size, 0));
+    TEST_ASSERT_BITS_HIGH(POLLIN, table->fdtable[0].revents);
     removes(channel[0]);
-    TEST_ASSERT_EQUAL_INT(0, poll(table->table, table->size, 0));
+    TEST_ASSERT_EQUAL_INT(0, poll(table->fdtable, table->size, 0));
     add(entry(channel[0]));
-    TEST_ASSERT_EQUAL_INT(1, poll(table->table, table->size, 0));
+    TEST_ASSERT_EQUAL_INT(1, poll(table->fdtable, table->size, 0));
 }
 
 static void check_allocation_failure(unsigned attempt)
@@ -238,6 +258,7 @@ int main(void)
     RUN_TEST(repeated_delete_reports_missing_fd_without_mutation);
     RUN_TEST(cannot_register_empty_slot_marker);
     RUN_TEST(cannot_delete_empty_slot_marker);
+    RUN_TEST(close_all_skips_removed_descriptors);
     RUN_TEST(real_poll_ignores_removed_descriptor);
     RUN_TEST(handles_header_allocation_failure);
     RUN_TEST(releases_header_on_array_failure);

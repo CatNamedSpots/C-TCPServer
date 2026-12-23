@@ -11,11 +11,48 @@ static int fd;
 static int other_fd;
 static tcp_server_create_response_t response;
 
+static int fail_registration, fail_array, arrays_created, arrays_destroyed;
+
+tcp_server_client_array_t *__real_tcp_server_client_array_create(size_t n);
+tcp_server_client_array_t *__wrap_tcp_server_client_array_create(size_t n);
+void __real_tcp_server_client_array_destroy(tcp_server_client_array_t *array);
+void __wrap_tcp_server_client_array_destroy(tcp_server_client_array_t *array);
+
+tcp_server_client_array_t *__wrap_tcp_server_client_array_create(size_t n)
+{
+    if (fail_array)
+        return NULL;
+    tcp_server_client_array_t *array = __real_tcp_server_client_array_create(n);
+    if (array)
+        ++arrays_created;
+    return array;
+}
+
+void __wrap_tcp_server_client_array_destroy(tcp_server_client_array_t *array)
+{
+    if (array)
+        ++arrays_destroyed;
+    __real_tcp_server_client_array_destroy(array);
+}
+
+tcp_server_error_t __real_fdt_register_fd(fd_table_t *table, struct pollfd item);
+tcp_server_error_t __wrap_fdt_register_fd(fd_table_t *table, struct pollfd item);
+
+tcp_server_error_t __wrap_fdt_register_fd(fd_table_t *table, struct pollfd item)
+{
+    if (fail_registration) {
+        fd = item.fd;
+        return tcp_server_error_create(TCP_SERVER_ERROR_NO_SPACE, NO_ERROR_VALUE);
+    }
+    return __real_fdt_register_fd(table, item);
+}
+
 void setUp(void)
 {
     response = (tcp_server_create_response_t){0};
     fd = -1;
     other_fd = -1;
+    fail_registration = fail_array = arrays_created = arrays_destroyed = 0;
 }
 
 void tearDown(void)
@@ -23,16 +60,16 @@ void tearDown(void)
     if (other_fd >= 0)
         close(other_fd);
     if (response.server)
-        close_server(response.server);
+        tcp_server_destroy(response.server);
 }
 
-static void create_successfully(const char *ip, uint16_t port)
+static void create_successfully(uint32_t ip, uint16_t port)
 {
-    response = create_tcp_server(ip, port);
-    TEST_ASSERT_EQUAL_INT(TCP_SERVER_OK, response.error.error_type);
+    response = tcp_server_create(ip, port);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_OK, response.error.error_type);
     TEST_ASSERT_EQUAL_INT(NO_ERROR_VALUE, response.error.error_value);
     TEST_ASSERT_NOT_NULL(response.server);
-    fd = response.server->socket_fd;
+    fd = response.server->server_socket_fd;
     TEST_ASSERT_TRUE(fd >= 0);
 }
 
@@ -59,26 +96,28 @@ static int socket_option(int option)
 
 static void creates_stream_socket(void)
 {
-    create_successfully("127.0.0.1", 0);
+    create_successfully(INADDR_LOOPBACK, 0);
     TEST_ASSERT_EQUAL_INT(SOCK_STREAM, socket_option(SO_TYPE));
 }
 
 static void enables_address_reuse(void)
 {
-    create_successfully("127.0.0.1", 0);
+    create_successfully(INADDR_LOOPBACK, 0);
     TEST_ASSERT_NOT_EQUAL(0, socket_option(SO_REUSEADDR));
 }
 
 static void binds_only_loopback_on_an_assigned_port(void)
 {
-    create_successfully("127.0.0.1", 0);
+    create_successfully(INADDR_LOOPBACK, 0);
     struct sockaddr_in address = bound_address(fd);
+    TEST_ASSERT_EQUAL_UINT16(ntohs(address.sin_port), response.server->port);
+    TEST_ASSERT_EQUAL_UINT16(address.sin_port, response.server->address.sin_port);
     TEST_ASSERT_EQUAL_UINT32(htonl(INADDR_LOOPBACK), address.sin_addr.s_addr);
 }
 
 static void honors_explicit_wildcard_address(void)
 {
-    create_successfully("0.0.0.0", 0);
+    create_successfully(INADDR_ANY, 0);
     struct sockaddr_in address = bound_address(fd);
     TEST_ASSERT_EQUAL_UINT32(htonl(INADDR_ANY), address.sin_addr.s_addr);
 }
@@ -101,8 +140,8 @@ static uint16_t reserve_port(void)
 static void reports_occupied_port(void)
 {
     uint16_t port = reserve_port();
-    response = create_tcp_server("127.0.0.1", port);
-    TEST_ASSERT_EQUAL_INT(TCP_SERVER_BIND_FAILED, response.error.error_type);
+    response = tcp_server_create(INADDR_LOOPBACK, port);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_BIND_FAILED, response.error.error_type);
     TEST_ASSERT_EQUAL_INT(EADDRINUSE, response.error.error_value);
     TEST_ASSERT_NULL(response.server);
 }
@@ -114,43 +153,84 @@ static void binds_requested_port_after_release(void)
     other_fd = -1;
     TEST_ASSERT_EQUAL_INT(0, status);
 
-    create_successfully("127.0.0.1", port);
+    create_successfully(INADDR_LOOPBACK, port);
     struct sockaddr_in actual = bound_address(fd);
     TEST_ASSERT_EQUAL_UINT16(port, ntohs(actual.sin_port));
     TEST_ASSERT_EQUAL_UINT16(port, response.server->port);
     TEST_ASSERT_EQUAL_UINT16(actual.sin_port, response.server->address.sin_port);
 }
 
-static void expect_invalid_address(const char *ip)
+static void registers_nonblocking_listener(void)
 {
-    response = create_tcp_server(ip, 0);
-    TEST_ASSERT_EQUAL_INT(TCP_SERVER_INET_PTON_FAILED, response.error.error_type);
+    create_successfully(INADDR_LOOPBACK, 0);
+    int flags = fcntl(fd, F_GETFL);
+    TEST_ASSERT_TRUE(flags >= 0);
+    TEST_ASSERT_BITS_HIGH(O_NONBLOCK, flags);
+    flags = fcntl(fd, F_GETFD);
+    TEST_ASSERT_TRUE(flags >= 0);
+    TEST_ASSERT_BITS_HIGH(FD_CLOEXEC, flags);
+    TEST_ASSERT_NOT_NULL(response.server->fdtable);
+    fd_table_t *table = response.server->fdtable;
+    TEST_ASSERT_NOT_NULL(table->fdtable);
+    TEST_ASSERT_TRUE(table->size > 1);
+    struct pollfd listener = table->fdtable[0];
+    TEST_ASSERT_EQUAL_INT(0, listener.revents);
+    for (size_t i = 1; i < table->size; ++i)
+        TEST_ASSERT_EQUAL_INT(-1, table->fdtable[i].fd);
+    TEST_ASSERT_EQUAL_INT(fd, listener.fd);
+    TEST_ASSERT_BITS_HIGH(POLLIN, listener.events);
+}
+
+static void releases_socket_on_registration_failure(void)
+{
+    fail_registration = 1;
+    response = tcp_server_create(INADDR_LOOPBACK, 0);
     TEST_ASSERT_NULL(response.server);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_FDT_REGISTER_FAILED, response.error.error_type);
+    TEST_ASSERT_NOT_NULL(response.error.message);
+    TEST_ASSERT_EQUAL_INT(1, arrays_destroyed);
+    TEST_ASSERT_TRUE(fd >= 0);
+    int status = fcntl(fd, F_GETFD);
+    int saved_errno = errno;
+    TEST_ASSERT_EQUAL_INT(-1, status);
+    TEST_ASSERT_EQUAL_INT(EBADF, saved_errno);
 }
 
-static void rejects_empty_address(void)
+static void exposes_storage_for_every_poll_index(void)
 {
-    expect_invalid_address("");
+    create_successfully(INADDR_LOOPBACK, 0);
+    fd_table_t *table = tcp_server_get_fd_table(response.server);
+    tcp_server_client_array_t *clients = tcp_server_get_client_array(response.server);
+    TEST_ASSERT_NOT_NULL(table);
+    TEST_ASSERT_NOT_NULL(clients);
+    TEST_ASSERT_EQUAL_PTR(response.server->fdtable, table);
+    TEST_ASSERT_EQUAL_PTR(response.server->clients_array, clients);
+    TEST_ASSERT_NOT_NULL(clients->array);
+    // The event loop indexes clients by poll slot, including the listener offset.
+    TEST_ASSERT_TRUE(clients->size >= table->size);
 }
 
-static void rejects_invalid_octet(void)
+static void reports_client_array_failure(void)
 {
-    expect_invalid_address("127.0.0.256");
+    fail_array = 1;
+    response = tcp_server_create(INADDR_LOOPBACK, 0);
+    TEST_ASSERT_NULL(response.server);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_CLIENT_ARRAY_FAILED, response.error.error_type);
 }
 
-static void rejects_ipv6_address(void)
+static void releases_owned_client_array(void)
 {
-    expect_invalid_address("::1");
+    create_successfully(INADDR_LOOPBACK, 0);
+    tcp_server_destroy(response.server);
+    response.server = NULL;
+    TEST_ASSERT_EQUAL_INT(1, arrays_created);
+    TEST_ASSERT_EQUAL_INT(1, arrays_destroyed);
 }
 
 static void closes_owned_socket(void)
 {
-    // Independent fixture so address parsing failures cannot mask cleanup bugs.
-    response.server = calloc(1, sizeof(*response.server));
-    TEST_ASSERT_NOT_NULL(response.server);
-    fd = response.server->socket_fd = socket(AF_INET, SOCK_STREAM, 0);
-    TEST_ASSERT_TRUE(fd >= 0);
-    close_server(response.server);
+    create_successfully(INADDR_LOOPBACK, 0);
+    tcp_server_destroy(response.server);
     response.server = NULL;
     int status = fcntl(fd, F_GETFD);
     int saved_errno = errno;
@@ -162,7 +242,7 @@ static void closes_owned_socket(void)
 
 static void tolerates_null_server(void)
 {
-    close_server(NULL);
+    tcp_server_destroy(NULL);
 }
 
 int main(void)
@@ -174,9 +254,11 @@ int main(void)
     RUN_TEST(honors_explicit_wildcard_address);
     RUN_TEST(reports_occupied_port);
     RUN_TEST(binds_requested_port_after_release);
-    RUN_TEST(rejects_empty_address);
-    RUN_TEST(rejects_invalid_octet);
-    RUN_TEST(rejects_ipv6_address);
+    RUN_TEST(registers_nonblocking_listener);
+    RUN_TEST(releases_socket_on_registration_failure);
+    RUN_TEST(exposes_storage_for_every_poll_index);
+    RUN_TEST(reports_client_array_failure);
+    RUN_TEST(releases_owned_client_array);
     RUN_TEST(closes_owned_socket);
     RUN_TEST(tolerates_null_server);
     return UNITY_END();

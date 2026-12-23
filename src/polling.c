@@ -47,32 +47,32 @@ fd_table_t* fdt_table_create(size_t max_connections) {
 
 tcp_server_error_t fdt_register_fd(fd_table_t* table, struct pollfd poll_fd) {
     if (poll_fd.fd < 0) {
-        return tcp_server_error_create_with_message(TCP_SERVER_INVALID_FD, poll_fd.fd, "Invalid fd received in fdt_register_fd ");
+        return tcp_server_error_create_with_message(TCP_SERVER_ERROR_INVALID_FD, poll_fd.fd, "Invalid fd received in fdt_register_fd ");
     }
 
     for (size_t i = 0; i < table->size; i++) {
         if (table->fdtable[i].fd == -1) {
             table->fdtable[i] = poll_fd;
-            return tcp_server_error_create(TCP_SERVER_OK, NO_ERROR_VALUE);
+            return tcp_server_error_create(TCP_SERVER_ERROR_OK, NO_ERROR_VALUE);
         }
     }
 
-    return tcp_server_error_create_with_message(TCP_SERVER_NO_SPACE, NO_ERROR_VALUE, "No space in fdt when registering fd");
+    return tcp_server_error_create_with_message(TCP_SERVER_ERROR_NO_SPACE, NO_ERROR_VALUE, "No space in fdt when registering fd");
 }
 
 tcp_server_error_t fdt_delete_fd(fd_table_t* table, int fd) {
     if (fd == -1) {
-        return tcp_server_error_create_with_message(TCP_SERVER_INVALID_FD, fd, "Invalid fd received in fdt_delete_fd ");
+        return tcp_server_error_create_with_message(TCP_SERVER_ERROR_INVALID_FD, fd, "Invalid fd received in fdt_delete_fd ");
     }
 
     for (size_t i = 0; i < table->size; i++) {
         if (table->fdtable[i].fd == fd) {
             table->fdtable[i].fd = -1;
-            return tcp_server_error_create(TCP_SERVER_OK, NO_ERROR_VALUE);
+            return tcp_server_error_create(TCP_SERVER_ERROR_OK, NO_ERROR_VALUE);
         }
     }
 
-    return tcp_server_error_create(TCP_SERVER_NOT_FOUND, fd);
+    return tcp_server_error_create(TCP_SERVER_ERROR_NOT_FOUND, fd);
 }
 
 void fdt_close_all_fds(fd_table_t* table) {
