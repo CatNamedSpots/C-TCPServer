@@ -30,10 +30,10 @@ typedef struct  {
     c_tcp_server_error_enum_t error_type;
     int error_value;
     const char* message;
-} c_tcp_server_error_t;
+} tcp_server_error_t;
 
-c_tcp_server_error_t tcp_server_error_create(c_tcp_server_error_enum_t error_type, int error_value);
-c_tcp_server_error_t tcp_server_error_create_with_message(c_tcp_server_error_enum_t error_type, int error_value, const char* message);
+tcp_server_error_t tcp_server_error_create(c_tcp_server_error_enum_t error_type, int error_value);
+tcp_server_error_t tcp_server_error_create_with_message(c_tcp_server_error_enum_t error_type, int error_value, const char* message);
 const char* tcp_server_error_message(c_tcp_server_error_enum_t error_type);
 
 #endif
