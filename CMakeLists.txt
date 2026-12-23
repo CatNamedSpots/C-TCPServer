@@ -32,6 +32,7 @@ add_library(${PROJECT_NAME}_core STATIC
     src/polling.c
     include/polling.h
 )
+target_compile_definitions(${PROJECT_NAME}_core PRIVATE _GNU_SOURCE=)
 target_include_directories(${PROJECT_NAME}_core PUBLIC include)
 target_link_libraries(${PROJECT_NAME}_core PRIVATE project_options)
 
