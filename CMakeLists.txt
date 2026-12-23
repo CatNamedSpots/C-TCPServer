@@ -29,7 +29,10 @@ endif()
 add_library(${PROJECT_NAME}_core STATIC
     src/server.c
     src/error.c
+    src/polling.c
+    src/client.c
 )
+target_compile_definitions(${PROJECT_NAME}_core PRIVATE _GNU_SOURCE=)
 target_include_directories(${PROJECT_NAME}_core PUBLIC include)
 target_link_libraries(${PROJECT_NAME}_core PRIVATE project_options)
 

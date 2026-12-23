@@ -1,234 +1,173 @@
-// Wrap only this executable's socket calls. Real loopback clients are queued
-// after listen succeeds, so no sleeps, fixed ports or startup races are needed.
+#define _GNU_SOURCE
 #include "server.h"
 #include "unity.h"
 
 #include <errno.h>
 #include <fcntl.h>
-#include <setjmp.h>
+#include <time.h>
 #include <unistd.h>
 
-int __real_listen(int fd, int backlog);
-int __real_accept(int fd, struct sockaddr *peer, socklen_t *length);
-int __wrap_listen(int fd, int backlog);
-int __wrap_accept(int fd, struct sockaddr *peer, socklen_t *length);
+enum { BACKLOG = 3 };
+static tcp_server_t *server;
+static int peers[BACKLOG];
+static int listen_error, listen_calls, poll_calls, connections;
 
-enum { MAX_CLIENTS = 3 };
-static tcp_server server;
-static struct sockaddr_in local;
-static int clients[MAX_CLIENTS];
-static int accepted;
-static int client_count, callbacks, listen_calls, accept_calls;
-static int expected_backlog, listen_error, accept_error;
-static jmp_buf completed;
+int __real_listen(int fd, int backlog);
+int __wrap_listen(int fd, int backlog);
 
 void setUp(void)
 {
-    server = (tcp_server){.socket_fd = -1};
-    for (int i = 0; i < MAX_CLIENTS; ++i)
-        clients[i] = -1;
-    accepted = -1;
-    client_count = callbacks = listen_calls = accept_calls = 0;
-    expected_backlog = 8;
-    listen_error = accept_error = 0;
+    listen_error = listen_calls = poll_calls = connections = 0;
+    for (int i = 0; i < BACKLOG; ++i)
+        peers[i] = -1;
+    tcp_server_create_response_t result = tcp_server_create(INADDR_LOOPBACK, 0);
+    server = result.server;
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_OK, result.error.error_type);
+    TEST_ASSERT_NOT_NULL(server);
 }
 
 void tearDown(void)
 {
-    if (accepted >= 0)
-        close(accepted);
-    for (int i = 0; i < MAX_CLIENTS; ++i)
-        if (clients[i] >= 0)
-            close(clients[i]);
-    if (server.socket_fd >= 0)
-        close(server.socket_fd);
-}
-
-static void bind_loopback(void)
-{
-    local = (struct sockaddr_in){
-        .sin_family = AF_INET,
-        .sin_addr.s_addr = htonl(INADDR_LOOPBACK)
-    };
-    server.socket_fd = socket(AF_INET, SOCK_STREAM, 0);
-    TEST_ASSERT_TRUE(server.socket_fd >= 0);
-    TEST_ASSERT_EQUAL_INT(0, bind(server.socket_fd, (struct sockaddr *)&local, sizeof(local)));
-    socklen_t length = sizeof(local);
-    TEST_ASSERT_EQUAL_INT(0, getsockname(server.socket_fd, (struct sockaddr *)&local, &length));
-    server.address = local;
-    server.port = ntohs(local.sin_port);
+    for (int i = 0; i < BACKLOG; ++i)
+        if (peers[i] >= 0)
+            close(peers[i]);
+    tcp_server_destroy(server);
+    server = NULL;
 }
 
 int __wrap_listen(int fd, int backlog)
 {
     ++listen_calls;
-    TEST_ASSERT_EQUAL_INT(1, listen_calls);
-    TEST_ASSERT_EQUAL_INT(server.socket_fd, fd);
-    TEST_ASSERT_EQUAL_INT(expected_backlog, backlog);
+    TEST_ASSERT_EQUAL_INT(server->server_socket_fd, fd);
+    TEST_ASSERT_EQUAL_INT(BACKLOG, backlog);
     if (listen_error) {
         errno = listen_error;
         return -1;
     }
-    int result = __real_listen(fd, backlog);
-    if (result < 0)
-        return result;
-
-    for (int i = 0; i < client_count; ++i) {
-        clients[i] = socket(AF_INET, SOCK_STREAM, 0);
-        TEST_ASSERT_TRUE(clients[i] >= 0);
-        TEST_ASSERT_EQUAL_INT(0, connect(clients[i], (struct sockaddr *)&local, sizeof(local)));
-        unsigned char token = (unsigned char)(i + 1);
-        TEST_ASSERT_EQUAL_INT(1, send(clients[i], &token, 1, MSG_NOSIGNAL));
-        TEST_ASSERT_EQUAL_INT(0, shutdown(clients[i], SHUT_WR));
-    }
-    return 0;
+    return __real_listen(fd, backlog);
 }
 
-int __wrap_accept(int fd, struct sockaddr *peer, socklen_t *length)
+// Interpose only in this executable. Queue one real connection per iteration,
+// then stop the unbounded event loop with a deterministic poll failure.
+int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout);
+int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout)
 {
     TEST_ASSERT_EQUAL_INT(1, listen_calls);
-    TEST_ASSERT_EQUAL_INT(server.socket_fd, fd);
-    ++accept_calls;
-    TEST_ASSERT_TRUE_MESSAGE(accept_calls <= client_count + 1, "Unexpected accept retry");
-    if (accept_error && accept_calls == 1) {
-        errno = accept_error;
+    TEST_ASSERT_EQUAL_PTR(server->fdtable->fdtable, fds);
+    TEST_ASSERT_TRUE(count == server->fdtable->size);
+    TEST_ASSERT_EQUAL_INT(-1, timeout);
+    int index = poll_calls++;
+    if (index >= connections) {
+        errno = EIO;
         return -1;
     }
-    TEST_ASSERT_TRUE_MESSAGE(accept_calls <= client_count + (accept_error != 0),
-                             "No client queued for accept");
-    accepted = __real_accept(fd, peer, length);
-    TEST_ASSERT_TRUE(accepted >= 0);
-    return accepted;
+
+    peers[index] = socket(AF_INET, SOCK_STREAM, 0);
+    TEST_ASSERT_TRUE(peers[index] >= 0);
+    TEST_ASSERT_EQUAL_INT(0, connect(peers[index], (struct sockaddr *)&server->address,
+                                     sizeof(server->address)));
+    const struct timespec limit = {.tv_sec = 1};
+    int ready = ppoll(fds, count, &limit, NULL);
+    TEST_ASSERT_TRUE(ready > 0);
+    TEST_ASSERT_BITS_HIGH(POLLIN, fds[0].revents);
+    return ready;
 }
 
-static void handle_client(tcp_server_client client)
+static void listen_failure_stops_before_poll(void)
 {
-    int fd = client.socket_fd;
-    TEST_ASSERT_TRUE_MESSAGE(fd >= 0, "accept failed but the handler received a negative fd");
-    TEST_ASSERT_EQUAL_INT(accepted, fd);
-    TEST_ASSERT_TRUE(callbacks < client_count);
-    // Check the peer against the connecting socket, including its unique port.
-    struct sockaddr_in peer = {0};
-    socklen_t length = sizeof(peer);
-    TEST_ASSERT_EQUAL_INT(0, getsockname(clients[callbacks], (struct sockaddr *)&peer, &length));
-    TEST_ASSERT_EQUAL_INT(AF_INET, client.address.sin_family);
-    TEST_ASSERT_EQUAL_UINT32(peer.sin_addr.s_addr, client.address.sin_addr.s_addr);
-    TEST_ASSERT_EQUAL_UINT16(peer.sin_port, client.address.sin_port);
-
-    unsigned char token = 0;
-    TEST_ASSERT_EQUAL_INT(1, recv(fd, &token, 1, 0));
-    TEST_ASSERT_EQUAL_INT(callbacks + 1, token);
-    TEST_ASSERT_EQUAL_INT(1, send(fd, &token, 1, MSG_NOSIGNAL));
-    TEST_ASSERT_EQUAL_INT(0, close(fd));
-    accepted = -1;
-    ++callbacks;
-    // The API has no stop operation. Leave the loop after the last callback.
-    if (callbacks == client_count)
-        longjmp(completed, 1);
-}
-
-static void run_clients(int count)
-{
-    bind_loopback();
-    client_count = count;
-    if (setjmp(completed) == 0) {
-        (void)start_tcp_server(&server, expected_backlog, handle_client);
-        TEST_FAIL_MESSAGE("Server returned before handling all clients");
-    }
-    TEST_ASSERT_EQUAL_INT(count, callbacks);
-    for (int i = 0; i < count; ++i) {
-        unsigned char reply = 0;
-        TEST_ASSERT_EQUAL_INT(1, recv(clients[i], &reply, 1, 0));
-        TEST_ASSERT_EQUAL_INT(i + 1, reply);
-    }
-}
-
-static void expect_listen_failure(int error)
-{
-    c_tcp_server_error_t result = start_tcp_server(&server, expected_backlog, handle_client);
-    TEST_ASSERT_EQUAL_INT(TCP_SERVER_LISTEN_FAILED, result.error_type);
-    TEST_ASSERT_EQUAL_INT(error, result.error_value);
-    TEST_ASSERT_EQUAL_INT(1, listen_calls);
-    TEST_ASSERT_EQUAL_INT(0, accept_calls);
-    TEST_ASSERT_EQUAL_INT(0, callbacks);
-}
-
-static void rejects_invalid_descriptor(void)
-{
-    expect_listen_failure(EBADF);
-}
-
-static void rejects_non_socket(void)
-{
-    server.socket_fd = open("/dev/null", O_RDONLY);
-    TEST_ASSERT_TRUE(server.socket_fd >= 0);
-    expect_listen_failure(ENOTSOCK);
-}
-
-static void preserves_listen_error_and_caller_socket(void)
-{
-    bind_loopback();
     listen_error = EADDRINUSE;
-    expect_listen_failure(EADDRINUSE);
-    TEST_ASSERT_TRUE(fcntl(server.socket_fd, F_GETFD) >= 0);
+    tcp_server_error_t result = tcp_server_start(server, BACKLOG);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_LISTEN_FAILED, result.error_type);
+    TEST_ASSERT_EQUAL_INT(listen_error, result.error_value);
+    TEST_ASSERT_EQUAL_INT(1, listen_calls);
+    TEST_ASSERT_EQUAL_INT(0, poll_calls);
+    TEST_ASSERT_TRUE(fcntl(server->server_socket_fd, F_GETFD) >= 0);
 }
 
-static void forwards_zero_backlog(void)
+static void run_until_poll_failure(int clients)
 {
-    expected_backlog = 0;
-    run_clients(1);
+    connections = clients;
+    tcp_server_error_t result = tcp_server_start(server, BACKLOG);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_POLL_FAILED, result.error_type);
+    TEST_ASSERT_EQUAL_INT(EIO, result.error_value);
+    TEST_ASSERT_EQUAL_INT(clients + 1, poll_calls);
+    TEST_ASSERT_EQUAL_INT(server->server_socket_fd, server->fdtable->fdtable[0].fd);
 }
 
-static void exchanges_data_with_one_client(void)
+static void poll_failure_preserves_listener(void)
 {
-    expected_backlog = 17;
-    run_clients(1);
+    run_until_poll_failure(0);
+    int listening = 0;
+    socklen_t len = sizeof(listening);
+    TEST_ASSERT_EQUAL_INT(0, getsockopt(server->server_socket_fd, SOL_SOCKET,
+                                        SO_ACCEPTCONN, &listening, &len));
+    TEST_ASSERT_TRUE(listening);
 }
 
-static void dispatches_three_clients_once_each(void)
+static void registers_each_peer_once_and_closes_clients_on_destroy(void)
 {
-    run_clients(MAX_CLIENTS);
-    TEST_ASSERT_EQUAL_INT(MAX_CLIENTS, accept_calls);
+    struct sockaddr_in local = server->address;
+    run_until_poll_failure(BACKLOG);
+    TEST_ASSERT_EQUAL_UINT16(local.sin_port, server->address.sin_port);
+    TEST_ASSERT_EQUAL_UINT32(local.sin_addr.s_addr, server->address.sin_addr.s_addr);
+    TEST_ASSERT_TRUE(server->fdtable->size > BACKLOG);
+    int accepted[BACKLOG];
+    for (int i = 0; i < BACKLOG; ++i) {
+        struct pollfd item = server->fdtable->fdtable[i + 1];
+        accepted[i] = item.fd;
+        TEST_ASSERT_BITS_HIGH(POLLIN, item.events);
+        int flags = fcntl(item.fd, F_GETFL);
+        TEST_ASSERT_TRUE(flags >= 0);
+        TEST_ASSERT_BITS_HIGH(O_NONBLOCK, flags);
+        flags = fcntl(item.fd, F_GETFD);
+        TEST_ASSERT_TRUE(flags >= 0);
+        TEST_ASSERT_BITS_HIGH(FD_CLOEXEC, flags);
+
+        struct sockaddr_in expected = {0}, actual = {0};
+        socklen_t len = sizeof(expected);
+        TEST_ASSERT_EQUAL_INT(0, getsockname(peers[i], (struct sockaddr *)&expected, &len));
+        len = sizeof(actual);
+        TEST_ASSERT_EQUAL_INT(0, getpeername(item.fd, (struct sockaddr *)&actual, &len));
+        TEST_ASSERT_EQUAL_UINT16(expected.sin_port, actual.sin_port);
+        TEST_ASSERT_EQUAL_UINT32(expected.sin_addr.s_addr, actual.sin_addr.s_addr);
+    }
+    for (size_t i = BACKLOG + 1; i < server->fdtable->size; ++i)
+        TEST_ASSERT_EQUAL_INT(-1, server->fdtable->fdtable[i].fd);
+
+    tcp_server_destroy(server);
+    server = NULL;
+    for (int i = 0; i < BACKLOG; ++i) {
+        int status = fcntl(accepted[i], F_GETFD);
+        int error = errno;
+        TEST_ASSERT_EQUAL_INT(-1, status);
+        TEST_ASSERT_EQUAL_INT(EBADF, error);
+    }
 }
 
-static void preserves_local_endpoint_after_accept(void)
+static void stores_peer_in_matching_client_slot(void)
 {
-    run_clients(1);
-    TEST_ASSERT_EQUAL_UINT16(local.sin_family, server.address.sin_family);
-    TEST_ASSERT_EQUAL_UINT32(local.sin_addr.s_addr, server.address.sin_addr.s_addr);
-    TEST_ASSERT_EQUAL_UINT16(local.sin_port, server.address.sin_port);
-    TEST_ASSERT_EQUAL_UINT16(ntohs(local.sin_port), server.port);
-}
-
-static void retries_interrupted_accept_without_dispatching_error(void)
-{
-    accept_error = EINTR;
-    run_clients(1);
-    TEST_ASSERT_EQUAL_INT(2, accept_calls);
-}
-
-static void reports_fatal_accept_failure(void)
-{
-    bind_loopback();
-    accept_error = EBADF;
-    c_tcp_server_error_t result = start_tcp_server(&server, expected_backlog, handle_client);
-    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ACCEPT_FAILED, result.error_type);
-    TEST_ASSERT_EQUAL_INT(EBADF, result.error_value);
-    TEST_ASSERT_EQUAL_INT(1, accept_calls);
-    TEST_ASSERT_EQUAL_INT(0, callbacks);
+    run_until_poll_failure(1);
+    tcp_server_client_array_t *clients = tcp_server_get_client_array(server);
+    TEST_ASSERT_NOT_NULL(clients);
+    TEST_ASSERT_NOT_NULL(clients->array);
+    TEST_ASSERT_TRUE(clients->size > 1);
+    struct sockaddr_in peer = {0};
+    socklen_t len = sizeof(peer);
+    TEST_ASSERT_EQUAL_INT(0, getsockname(peers[0], (struct sockaddr *)&peer, &len));
+    tcp_server_client_t *client = &clients->array[1];
+    TEST_ASSERT_EQUAL_INT(AF_INET, client->address.sin_family);
+    TEST_ASSERT_EQUAL_UINT16(peer.sin_port, client->address.sin_port);
+    TEST_ASSERT_EQUAL_UINT32(peer.sin_addr.s_addr, client->address.sin_addr.s_addr);
+    TEST_ASSERT_EQUAL_size_t(0, client->length);
+    TEST_ASSERT_EQUAL_size_t(0, client->write_offset);
 }
 
 int main(void)
 {
     UNITY_BEGIN();
-    RUN_TEST(rejects_invalid_descriptor);
-    RUN_TEST(rejects_non_socket);
-    RUN_TEST(preserves_listen_error_and_caller_socket);
-    RUN_TEST(forwards_zero_backlog);
-    RUN_TEST(exchanges_data_with_one_client);
-    RUN_TEST(dispatches_three_clients_once_each);
-    RUN_TEST(preserves_local_endpoint_after_accept);
-    RUN_TEST(retries_interrupted_accept_without_dispatching_error);
-    RUN_TEST(reports_fatal_accept_failure);
+    RUN_TEST(listen_failure_stops_before_poll);
+    RUN_TEST(poll_failure_preserves_listener);
+    RUN_TEST(stores_peer_in_matching_client_slot);
+    RUN_TEST(registers_each_peer_once_and_closes_clients_on_destroy);
     return UNITY_END();
 }
