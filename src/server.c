@@ -325,10 +325,6 @@ tcp_server_error_t handle_events(tcp_server_t* server) {
             }
 
             if (item->revents & POLLIN) {
-                if (!space_available) {
-                    item->events = 0;
-                    continue;
-                }
 
                 tcp_server_accept_client_response_t response = handle_accept_client(server);
                 if (response.error.error_type != TCP_SERVER_ERROR_OK) {
