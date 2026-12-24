@@ -13,7 +13,7 @@ static struct pollfd slots[2];
 static tcp_server_client_t clients[2];
 static fd_table_t table = {.size = 2, .fdtable = slots};
 static tcp_server_client_array_t storage = {.size = 2, .array = clients};
-static tcp_server_t server = {.server_socket_fd = -1, .fdtable = &table,
+static tcp_server_t server = {.server_socket_fd = -1, .max_connections = 1, .fdtable = &table,
                               .clients_array = &storage};
 static short ready;
 static size_t send_limit;
@@ -76,7 +76,7 @@ void tearDown(void)
 static void dispatch(short events)
 {
     ready = events;
-    tcp_server_error_t result = tcp_server_start(&server, 1);
+    tcp_server_error_t result = tcp_server_start(&server);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_POLL_FAILED, result.error_type);
     TEST_ASSERT_EQUAL_INT(EIO, result.error_value);
     TEST_ASSERT_EQUAL_INT(0, ready);

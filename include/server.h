@@ -16,6 +16,7 @@ typedef struct {
     int  server_socket_fd;
     uint16_t port;
     struct sockaddr_in address;
+    int max_connections;
 
     fd_table_t* fdtable;
     tcp_server_client_array_t* clients_array;
@@ -35,8 +36,8 @@ typedef struct {
 
 // IPv4 address and port are in host byte order. Port zero requests an assigned port.
 // On success, release the server with tcp_server_destroy(). On failure, server is NULL.
-tcp_server_create_response_t tcp_server_create(uint32_t server_ip, uint16_t port);
-tcp_server_error_t tcp_server_start(tcp_server_t* server, int max_clients);
+tcp_server_create_response_t tcp_server_create(uint32_t server_ip, uint16_t port, int max_connections);
+tcp_server_error_t tcp_server_start(tcp_server_t* server);
 void tcp_server_destroy(tcp_server_t* server);
 
 tcp_server_client_array_t* tcp_server_get_client_array(tcp_server_t* server);

@@ -1,3 +1,4 @@
+#include <asm-generic/errno.h>
 #define _GNU_SOURCE
 
 #include <errno.h>
@@ -17,14 +18,25 @@ static bool would_block(int error) {
     return error == EAGAIN || error == EWOULDBLOCK;
 }
 
-tcp_server_create_response_t tcp_server_create(uint32_t server_ip, uint16_t port) {
+tcp_server_create_response_t tcp_server_create(uint32_t server_ip, uint16_t port, int max_connections) {
     tcp_server_create_response_t result = {0};
+    if (max_connections <= 0) {
+        result.error = tcp_server_error_create_with_message(
+            TCP_SERVER_ERROR_MAX_CONNECTIONS_INVALID,
+            NO_ERROR_VALUE,
+            "Invalid number of max connections. Must be >0"
+        );
+
+        return result;
+    }
+
     tcp_server_t* server = calloc(1, sizeof(tcp_server_t));
     if (server == NULL) {
         result.error = tcp_server_error_create(TCP_SERVER_ERROR_MALLOC_FAILED, errno);
         return result;
     }
 
+    server->max_connections = max_connections;
     server->address = (struct sockaddr_in) {
         .sin_family = AF_INET,
         .sin_addr.s_addr = htonl(server_ip),
@@ -36,6 +48,7 @@ tcp_server_create_response_t tcp_server_create(uint32_t server_ip, uint16_t port
         result.error = tcp_server_error_create(TCP_SERVER_ERROR_SOCKET_FAILED, errno);
         goto fail;
     }
+
     server->server_socket_fd = fd;
 
     int reuse = 1;
@@ -58,7 +71,7 @@ tcp_server_create_response_t tcp_server_create(uint32_t server_ip, uint16_t port
     }
     server->port = ntohs(server->address.sin_port);
 
-    server->fdtable = fdt_table_create(100);
+    server->fdtable = fdt_table_create(max_connections);
     if (server->fdtable == NULL) {
         result.error = tcp_server_error_create(TCP_SERVER_ERROR_FDT_CREATE_FAILED, errno);
         goto fail;
@@ -231,6 +244,7 @@ tcp_server_accept_client_response_t handle_accept_client(tcp_server_t* server) {
     tcp_server_client_t client_data = {0};
 
     socklen_t addrlen = sizeof(struct sockaddr_in);
+
     int client_fd = accept4(server->server_socket_fd, (struct sockaddr*) &client_data.address, &addrlen, SOCK_NONBLOCK | SOCK_CLOEXEC);
     if (client_fd < 0) {
         response.error = tcp_server_error_create(TCP_SERVER_ERROR_ACCEPT_FAILED, errno);
@@ -266,28 +280,17 @@ tcp_server_accept_client_response_t handle_accept_client(tcp_server_t* server) {
 
 tcp_server_error_t handle_events(tcp_server_t* server) {
     for (size_t i = 0; i < server->fdtable->size; i++) {
-        struct pollfd item = server->fdtable->fdtable[i];
+        struct pollfd *item = &server->fdtable->fdtable[i];
 
-        if (item.fd == -1 || item.revents == 0) {
+        if (item->fd == -1 || item->revents == 0) {
             continue;
         }
 
 
-        if (item.fd == server->server_socket_fd) {
-            if (item.revents & POLLIN) {
-                tcp_server_accept_client_response_t response = handle_accept_client(server);
-                if (response.error.error_type != TCP_SERVER_ERROR_OK) {
-                    if (response.error.error_type == EINTR || would_block(response.error.error_value)) {
-                        continue;
-                    }
-
-                    return response.error;
-                }
-            }
-
+        if (item->fd == server->server_socket_fd) {
             // invalid descriptor
-            if (item.revents & POLLNVAL) {
-                fdt_delete_fd(server->fdtable, item.fd);
+            if (item->revents & POLLNVAL) {
+                fdt_delete_fd(server->fdtable, item->fd);
                 server->server_socket_fd = -1;
 
                 return tcp_server_error_create_with_message(
@@ -297,11 +300,11 @@ tcp_server_error_t handle_events(tcp_server_t* server) {
                 );
             }
 
-            if (item.revents & POLLERR) {
+            if (item->revents & POLLERR) {
                 int error = 0;
                 socklen_t len = sizeof(error);
 
-                int status = getsockopt(item.fd, SOL_SOCKET, SO_ERROR, &error, &len);
+                int status = getsockopt(item->fd, SOL_SOCKET, SO_ERROR, &error, &len);
                 if (status == -1) {
                     return tcp_server_error_create(TCP_SERVER_ERROR_GETSOCKOPT_FAILED, errno);
                 }
@@ -313,13 +316,35 @@ tcp_server_error_t handle_events(tcp_server_t* server) {
                 );
             }
 
-            if (item.revents & POLLHUP) {
+            if (item->revents & POLLHUP) {
                 return tcp_server_error_create_with_message(
                     TCP_SERVER_ERROR_SOCKET_FAILED,
                     NO_ERROR_VALUE,
                     "Listening socket reported an unexpected hangup"
                 );
             }
+
+            if (item->revents & POLLIN) {
+                if (!space_available) {
+                    item->events = 0;
+                    continue;
+                }
+
+                tcp_server_accept_client_response_t response = handle_accept_client(server);
+                if (response.error.error_type != TCP_SERVER_ERROR_OK) {
+                    int err = response.error.error_value;
+
+                    if (response.error.error_type == TCP_SERVER_ERROR_ACCEPT_FAILED &&
+                        (err == EINTR || would_block(err) || err == ECONNABORTED)) {
+                        continue;
+                    }
+
+                    return response.error;
+                }
+            }
+
+
+
 
             continue;
         }
@@ -330,8 +355,8 @@ tcp_server_error_t handle_events(tcp_server_t* server) {
     return tcp_server_error_create(TCP_SERVER_ERROR_OK, NO_ERROR_VALUE);
 }
 
-tcp_server_error_t tcp_server_start(tcp_server_t* server, int backlog) {
-    int status = listen(server->server_socket_fd, backlog);
+tcp_server_error_t tcp_server_start(tcp_server_t* server) {
+    int status = listen(server->server_socket_fd, server->max_connections);
 
     if (status < 0) {
         return tcp_server_error_create(TCP_SERVER_ERROR_LISTEN_FAILED, errno);
@@ -342,9 +367,18 @@ tcp_server_error_t tcp_server_start(tcp_server_t* server, int backlog) {
 
     while (serverEventLoop) {
         tcp_server_client_t client_data = {0};
+        struct pollfd *server_listener = &server->fdtable->fdtable[0];
+
+        server_listener->events = fdt_has_space(server->fdtable)
+            ? POLLIN
+            : 0;
 
         status = poll(server->fdtable->fdtable, server->fdtable->size, -1);
         if (status < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+
             return tcp_server_error_create_with_message(TCP_SERVER_ERROR_POLL_FAILED, errno, "Polling failed in tcp_server_start");
         }
 

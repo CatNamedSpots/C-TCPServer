@@ -6,7 +6,9 @@
 #include <stdlib.h>
 #include <sys/poll.h>
 #include <unistd.h>
+#include <stdbool.h>
 
+// already reserves space for the server fd (max_connections + 1)
 fd_table_t* fdt_table_create(size_t max_connections) {
     size_t size = max_connections + 1;
     size_t pollfd_size = sizeof(struct pollfd);
@@ -73,6 +75,16 @@ tcp_server_error_t fdt_delete_fd(fd_table_t* table, int fd) {
     }
 
     return tcp_server_error_create(TCP_SERVER_ERROR_NOT_FOUND, fd);
+}
+
+bool fdt_has_space(fd_table_t* table) {
+    for (size_t i = 0; i < table->size; i++) {
+        if (table->fdtable[i].fd == -1) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void fdt_close_all_fds(fd_table_t* table) {

@@ -9,7 +9,7 @@
 
 int main(void) {
     tcp_server_create_response_t result =
-        tcp_server_create(INADDR_LOOPBACK, 8080);
+        tcp_server_create(INADDR_LOOPBACK, 8080, 100);
 
     if (result.error.error_type != TCP_SERVER_ERROR_OK) {
         fprintf(stderr, "Server creation failed: %s\n",
@@ -21,7 +21,7 @@ int main(void) {
 
     printf("Starting server on 127.0.0.1:%u\n", server->port);
 
-    tcp_server_error_t error = tcp_server_start(server, 100);
+    tcp_server_error_t error = tcp_server_start(server);
 
     tcp_server_destroy(server);
 

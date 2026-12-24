@@ -65,7 +65,7 @@ void tearDown(void)
 
 static void create_successfully(uint32_t ip, uint16_t port)
 {
-    response = tcp_server_create(ip, port);
+    response = tcp_server_create(ip, port, 100);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_OK, response.error.error_type);
     TEST_ASSERT_EQUAL_INT(NO_ERROR_VALUE, response.error.error_value);
     TEST_ASSERT_NOT_NULL(response.server);
@@ -140,7 +140,7 @@ static uint16_t reserve_port(void)
 static void reports_occupied_port(void)
 {
     uint16_t port = reserve_port();
-    response = tcp_server_create(INADDR_LOOPBACK, port);
+    response = tcp_server_create(INADDR_LOOPBACK, port, 100);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_BIND_FAILED, response.error.error_type);
     TEST_ASSERT_EQUAL_INT(EADDRINUSE, response.error.error_value);
     TEST_ASSERT_NULL(response.server);
@@ -172,7 +172,7 @@ static void registers_nonblocking_listener(void)
     TEST_ASSERT_NOT_NULL(response.server->fdtable);
     fd_table_t *table = response.server->fdtable;
     TEST_ASSERT_NOT_NULL(table->fdtable);
-    TEST_ASSERT_TRUE(table->size > 1);
+    TEST_ASSERT_EQUAL_size_t(101, table->size);
     struct pollfd listener = table->fdtable[0];
     TEST_ASSERT_EQUAL_INT(0, listener.revents);
     for (size_t i = 1; i < table->size; ++i)
@@ -184,7 +184,7 @@ static void registers_nonblocking_listener(void)
 static void releases_socket_on_registration_failure(void)
 {
     fail_registration = 1;
-    response = tcp_server_create(INADDR_LOOPBACK, 0);
+    response = tcp_server_create(INADDR_LOOPBACK, 0, 100);
     TEST_ASSERT_NULL(response.server);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_FDT_REGISTER_FAILED, response.error.error_type);
     TEST_ASSERT_NOT_NULL(response.error.message);
@@ -213,7 +213,7 @@ static void exposes_storage_for_every_poll_index(void)
 static void reports_client_array_failure(void)
 {
     fail_array = 1;
-    response = tcp_server_create(INADDR_LOOPBACK, 0);
+    response = tcp_server_create(INADDR_LOOPBACK, 0, 100);
     TEST_ASSERT_NULL(response.server);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_CLIENT_ARRAY_FAILED, response.error.error_type);
 }

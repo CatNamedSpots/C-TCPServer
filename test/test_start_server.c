@@ -7,9 +7,10 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { BACKLOG = 3 };
+enum { MAX_CONNECTIONS = 3 };
 static tcp_server_t *server;
-static int peers[BACKLOG];
+static int peers[MAX_CONNECTIONS];
+static short listener_fault;
 static int listen_error, listen_calls, poll_calls, connections;
 
 int __real_listen(int fd, int backlog);
@@ -17,10 +18,11 @@ int __wrap_listen(int fd, int backlog);
 
 void setUp(void)
 {
+    listener_fault = 0;
     listen_error = listen_calls = poll_calls = connections = 0;
-    for (int i = 0; i < BACKLOG; ++i)
+    for (int i = 0; i < MAX_CONNECTIONS; ++i)
         peers[i] = -1;
-    tcp_server_create_response_t result = tcp_server_create(INADDR_LOOPBACK, 0);
+    tcp_server_create_response_t result = tcp_server_create(INADDR_LOOPBACK, 0, MAX_CONNECTIONS);
     server = result.server;
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_OK, result.error.error_type);
     TEST_ASSERT_NOT_NULL(server);
@@ -28,7 +30,7 @@ void setUp(void)
 
 void tearDown(void)
 {
-    for (int i = 0; i < BACKLOG; ++i)
+    for (int i = 0; i < MAX_CONNECTIONS; ++i)
         if (peers[i] >= 0)
             close(peers[i]);
     tcp_server_destroy(server);
@@ -39,7 +41,7 @@ int __wrap_listen(int fd, int backlog)
 {
     ++listen_calls;
     TEST_ASSERT_EQUAL_INT(server->server_socket_fd, fd);
-    TEST_ASSERT_EQUAL_INT(BACKLOG, backlog);
+    TEST_ASSERT_EQUAL_INT(MAX_CONNECTIONS, backlog);
     if (listen_error) {
         errno = listen_error;
         return -1;
@@ -57,6 +59,10 @@ int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout)
     TEST_ASSERT_TRUE(count == server->fdtable->size);
     TEST_ASSERT_EQUAL_INT(-1, timeout);
     int index = poll_calls++;
+    if (index == 0 && listener_fault) {
+        fds[0].revents = listener_fault;
+        return 1;
+    }
     if (index >= connections) {
         errno = EIO;
         return -1;
@@ -76,7 +82,7 @@ int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout)
 static void listen_failure_stops_before_poll(void)
 {
     listen_error = EADDRINUSE;
-    tcp_server_error_t result = tcp_server_start(server, BACKLOG);
+    tcp_server_error_t result = tcp_server_start(server);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_LISTEN_FAILED, result.error_type);
     TEST_ASSERT_EQUAL_INT(listen_error, result.error_value);
     TEST_ASSERT_EQUAL_INT(1, listen_calls);
@@ -87,7 +93,7 @@ static void listen_failure_stops_before_poll(void)
 static void run_until_poll_failure(int clients)
 {
     connections = clients;
-    tcp_server_error_t result = tcp_server_start(server, BACKLOG);
+    tcp_server_error_t result = tcp_server_start(server);
     TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_POLL_FAILED, result.error_type);
     TEST_ASSERT_EQUAL_INT(EIO, result.error_value);
     TEST_ASSERT_EQUAL_INT(clients + 1, poll_calls);
@@ -107,12 +113,12 @@ static void poll_failure_preserves_listener(void)
 static void registers_each_peer_once_and_closes_clients_on_destroy(void)
 {
     struct sockaddr_in local = server->address;
-    run_until_poll_failure(BACKLOG);
+    run_until_poll_failure(MAX_CONNECTIONS);
     TEST_ASSERT_EQUAL_UINT16(local.sin_port, server->address.sin_port);
     TEST_ASSERT_EQUAL_UINT32(local.sin_addr.s_addr, server->address.sin_addr.s_addr);
-    TEST_ASSERT_TRUE(server->fdtable->size > BACKLOG);
-    int accepted[BACKLOG];
-    for (int i = 0; i < BACKLOG; ++i) {
+    TEST_ASSERT_EQUAL_size_t(MAX_CONNECTIONS + 1, server->fdtable->size);
+    int accepted[MAX_CONNECTIONS];
+    for (int i = 0; i < MAX_CONNECTIONS; ++i) {
         struct pollfd item = server->fdtable->fdtable[i + 1];
         accepted[i] = item.fd;
         TEST_ASSERT_BITS_HIGH(POLLIN, item.events);
@@ -131,12 +137,12 @@ static void registers_each_peer_once_and_closes_clients_on_destroy(void)
         TEST_ASSERT_EQUAL_UINT16(expected.sin_port, actual.sin_port);
         TEST_ASSERT_EQUAL_UINT32(expected.sin_addr.s_addr, actual.sin_addr.s_addr);
     }
-    for (size_t i = BACKLOG + 1; i < server->fdtable->size; ++i)
+    for (size_t i = MAX_CONNECTIONS + 1; i < server->fdtable->size; ++i)
         TEST_ASSERT_EQUAL_INT(-1, server->fdtable->fdtable[i].fd);
 
     tcp_server_destroy(server);
     server = NULL;
-    for (int i = 0; i < BACKLOG; ++i) {
+    for (int i = 0; i < MAX_CONNECTIONS; ++i) {
         int status = fcntl(accepted[i], F_GETFD);
         int error = errno;
         TEST_ASSERT_EQUAL_INT(-1, status);
@@ -162,9 +168,42 @@ static void stores_peer_in_matching_client_slot(void)
     TEST_ASSERT_EQUAL_size_t(0, client->write_offset);
 }
 
+static void listener_error_without_readiness_is_fatal(void)
+{
+    listener_fault = POLLERR;
+    tcp_server_error_t result = tcp_server_start(server);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_SOCKET_FAILED, result.error_type);
+    TEST_ASSERT_EQUAL_INT(1, poll_calls);
+}
+
+static void listener_hangup_without_readiness_is_fatal(void)
+{
+    listener_fault = POLLHUP;
+    tcp_server_error_t result = tcp_server_start(server);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_SOCKET_FAILED, result.error_type);
+    TEST_ASSERT_EQUAL_INT(1, poll_calls);
+}
+
+static void invalid_listener_is_forgotten_before_destroy(void)
+{
+    // Keep the real fd open as a stand-in for a reused descriptor.
+    int fd = server->server_socket_fd;
+    listener_fault = POLLNVAL;
+    tcp_server_error_t result = tcp_server_start(server);
+    TEST_ASSERT_EQUAL_INT(TCP_SERVER_ERROR_INVALID_FD, result.error_type);
+    TEST_ASSERT_EQUAL_INT(-1, server->server_socket_fd);
+    TEST_ASSERT_EQUAL_INT(-1, server->fdtable->fdtable[0].fd);
+    tcp_server_destroy(server);
+    server = NULL;
+    TEST_ASSERT_EQUAL_INT(0, close(fd));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(listener_error_without_readiness_is_fatal);
+    RUN_TEST(listener_hangup_without_readiness_is_fatal);
+    RUN_TEST(invalid_listener_is_forgotten_before_destroy);
     RUN_TEST(listen_failure_stops_before_poll);
     RUN_TEST(poll_failure_preserves_listener);
     RUN_TEST(stores_peer_in_matching_client_slot);
