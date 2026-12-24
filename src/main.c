@@ -1,37 +1,34 @@
-#include "server.h"
-#include <string.h>
-#include <error.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <unistd.h>
+// Test connection with the command:
+// nc 127.0.0.1 8080
 
-// void handle_client(tcp_server_client client) {
-//     printf("Received client!\n");
-//
-//     const char* message = "Hello from server!\n";
-//     send(client.socket_fd, message, strlen(message), 0);
-//
-//     close(client.socket_fd);
-// }
-//
-// int main(void)
-// {
-//     const char* ip = "127.0.0.1";
-//
-//     tcp_server_create_response_t server = create_tcp_server(ip, 4256);
-//     if (server.error.error_type != TCP_SERVER_OK) {
-//         printf("\n Received error! %s %s \n", server.error.message, strerror(server.error.error_value));
-//         return EXIT_FAILURE;
-//     }
-//
-//     printf("\n\nTest\n\n");
-//     start_tcp_server(server.server, 5, handle_client);
-//
-//     return EXIT_SUCCESS;
-// }
-//
+#include "server.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <netinet/in.h>
 
 int main(void) {
+    tcp_server_create_response_t result =
+        tcp_server_create(INADDR_LOOPBACK, 8080);
+
+    if (result.error.error_type != TCP_SERVER_ERROR_OK) {
+        fprintf(stderr, "Server creation failed: %s\n",
+                result.error.message);
+        return EXIT_FAILURE;
+    }
+
+    tcp_server_t *server = result.server;
+
+    printf("Starting server on 127.0.0.1:%u\n", server->port);
+
+    tcp_server_error_t error = tcp_server_start(server, 100);
+
+    tcp_server_destroy(server);
+
+    if (error.error_type != TCP_SERVER_ERROR_OK) {
+        fprintf(stderr, "Server failed: %s\n", error.message);
+        return EXIT_FAILURE;
+    }
+
     return EXIT_SUCCESS;
 }

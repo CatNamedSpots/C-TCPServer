@@ -2,7 +2,6 @@
 #include <stdint.h>
 
 #include "client.h"
-#include "error.h"
 
 
 

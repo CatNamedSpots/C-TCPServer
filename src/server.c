@@ -198,10 +198,9 @@ void handle_client(tcp_server_t* server, int index) {
     short events = item.revents;
 
     if (events & POLLNVAL) {
+        // Remove invalid entry without closing an invalid fd
         fdt_delete_fd(server->fdtable, item.fd);
         *client = (tcp_server_client_t) {0};
-        // Remove invalid entry without closing an invalid fd.
-        // Reset associated client state.
         return;
     }
 
@@ -265,7 +264,7 @@ tcp_server_accept_client_response_t handle_accept_client(tcp_server_t* server) {
     return response;
 }
 
-void handle_events(tcp_server_t* server) {
+tcp_server_error_t handle_events(tcp_server_t* server) {
     for (size_t i = 0; i < server->fdtable->size; i++) {
         struct pollfd item = server->fdtable->fdtable[i];
 
@@ -278,8 +277,48 @@ void handle_events(tcp_server_t* server) {
             if (item.revents & POLLIN) {
                 tcp_server_accept_client_response_t response = handle_accept_client(server);
                 if (response.error.error_type != TCP_SERVER_ERROR_OK) {
-                    // TODO: handle error
+                    if (response.error.error_type == EINTR || would_block(response.error.error_value)) {
+                        continue;
+                    }
+
+                    return response.error;
                 }
+            }
+
+            // invalid descriptor
+            if (item.revents & POLLNVAL) {
+                fdt_delete_fd(server->fdtable, item.fd);
+                server->server_socket_fd = -1;
+
+                return tcp_server_error_create_with_message(
+                    TCP_SERVER_ERROR_INVALID_FD,
+                    NO_ERROR_VALUE,
+                    "A fatal error has occured in handle_events(). Server socket POLLNVAL received"
+                );
+            }
+
+            if (item.revents & POLLERR) {
+                int error = 0;
+                socklen_t len = sizeof(error);
+
+                int status = getsockopt(item.fd, SOL_SOCKET, SO_ERROR, &error, &len);
+                if (status == -1) {
+                    return tcp_server_error_create(TCP_SERVER_ERROR_GETSOCKOPT_FAILED, errno);
+                }
+
+                return tcp_server_error_create_with_message(
+                    TCP_SERVER_ERROR_SOCKET_FAILED,
+                    error,
+                    "A fatal error has occured in handle_events(). Server socket POLLERR received"
+                );
+            }
+
+            if (item.revents & POLLHUP) {
+                return tcp_server_error_create_with_message(
+                    TCP_SERVER_ERROR_SOCKET_FAILED,
+                    NO_ERROR_VALUE,
+                    "Listening socket reported an unexpected hangup"
+                );
             }
 
             continue;
@@ -287,10 +326,12 @@ void handle_events(tcp_server_t* server) {
 
         handle_client(server, i);
     }
+
+    return tcp_server_error_create(TCP_SERVER_ERROR_OK, NO_ERROR_VALUE);
 }
 
-tcp_server_error_t tcp_server_start(tcp_server_t* server, size_t max_clients) {
-    int status = listen(server->server_socket_fd, max_clients);
+tcp_server_error_t tcp_server_start(tcp_server_t* server, int backlog) {
+    int status = listen(server->server_socket_fd, backlog);
 
     if (status < 0) {
         return tcp_server_error_create(TCP_SERVER_ERROR_LISTEN_FAILED, errno);
@@ -307,7 +348,10 @@ tcp_server_error_t tcp_server_start(tcp_server_t* server, size_t max_clients) {
             return tcp_server_error_create_with_message(TCP_SERVER_ERROR_POLL_FAILED, errno, "Polling failed in tcp_server_start");
         }
 
-        handle_events(server);
+        tcp_server_error_t events_return = handle_events(server);
+        if (events_return.error_type != TCP_SERVER_ERROR_OK) {
+            return events_return;
+        }
     }
 
     return tcp_server_error_create(TCP_SERVER_ERROR_OK, NO_ERROR_VALUE);
